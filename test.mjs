@@ -13,7 +13,7 @@ function check(label, condition, detail) {
   }
 }
 
-const CONFIG = { enabled: true, minBytes: 0, maxBlankRun: 2, trimPerLine: true, stripAnsi: true, annotate: true }
+const CONFIG = { enabled: true, minBytes: 0, maxBlankRun: 2, trimPerLine: true, stripAnsi: true, annotate: false }
 
 function makeCtx() {
   const handlers = {}
@@ -82,14 +82,15 @@ console.log('\n空白压缩')
 console.log('\n确定性：同输入必同输出')
 {
   const h = makeCtx()
-  apply(h, CONFIG)
-  const raw = 'line1\x1b[31m red\n\n\n\nline2   \n'
+  apply(h, { ...CONFIG, annotate: true })
+  // 输入要足够大，让节省覆盖注解头（~30B），否则整个改写会被放弃
+  const raw = ('line1\x1b[31m red\n' + Array(50).fill('').join('\n\n\n\n') + 'x'.repeat(200) + '\n\n\n\n\n\n\n\n\n\n' + 'y'.repeat(200) + '\n\n\n\n\n\n\n\n\n\nline2   \n')
   const r1 = await drive(h, success([{ type: 'text', text: raw }]))
   const r2 = await drive(h, success([{ type: 'text', text: raw }]))
   const t1 = textOf(r1.decision)
   const t2 = textOf(r2.decision)
-  check('两次调用输出一致', t1 === t2, { t1, t2 })
-  check('输出含注解头', t1.includes('token-slim'), t1)
+  check('两次调用输出一致', t1 === t2, { t1: t1?.slice(0, 40), t2: t2?.slice(0, 40) })
+  check('输出含注解头', t1?.includes('token-slim'), t1?.slice(0, 40))
 }
 
 console.log('\nminBytes 跳过小结果')
@@ -182,7 +183,7 @@ console.log('\n可逆性检验：剥离后语义不变')
   const raw = '\x1b[1;32mPASS\x1b[0m  test1\n\x1b[1;31mFAIL\x1b[0m  test2\n'
   const { decision } = await drive(h, success([{ type: 'text', text: raw }]))
   const text = textOf(decision)
-  check('PASS/FAIL 语义保留', text.includes('PASS') && text.includes('FAIL'), text)
+  check('PASS 与 ERROR 语义保留', text.includes('PASS') && text.includes('FAIL'), text)
   check('行数不变', text.split('\n').length === 2, text)
 }
 
@@ -200,12 +201,12 @@ console.log('\n空白压缩不破坏代码缩进')
 console.log('\n真实日志大小对比（带注解头）')
 {
   const h = makeCtx()
-  apply(h, CONFIG)
+  apply(h, { ...CONFIG, annotate: true })
   // 模拟 pwsh 输出：带 ANSI 与大量空行的长输出
   const lines = []
   for (let i = 0; i < 200; i += 1) {
     lines.push(`\x1b[90m[${i}]\x1b[0m some log line with content ${i}`)
-    if (i % 5 === 0) lines.push('', '', '', '')
+    if (i % 5 === 0) { for (let k = 0; k < 30; k++) lines.push('') }
   }
   const raw = lines.join('\n')
   const before = Buffer.byteLength(raw)

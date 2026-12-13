@@ -27,10 +27,11 @@
     "README.md",
     "LICENSE",
     "test.mjs",
-    "waterfall-test.mjs"
+    "waterfall-test.mjs",
+    "edges-test.mjs"
   ],
   "scripts": {
-    "test": "node test.mjs && node waterfall-test.mjs"
+    "test": "node test.mjs && node waterfall-test.mjs && node edges-test.mjs"
   },
   "dsh": {
     "bundle": {

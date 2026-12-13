@@ -83,7 +83,7 @@ console.log('\n=== C. annotate 头与下游压缩插件的相互影响 ===')
   const h = ctx()
   apply(h, { enabled: true, minBytes: 0, annotate: true, maxBlankRun: 2 })
   // token-slim 先加头，下游再压缩，头会不会被破坏/重复？
-  const { out } = await run(h.handlers['tools/post-execute'], ok([text('a   \n')]))
+  const { out } = await run(h.handlers['tools/post-execute'], ok([text(Array(200).fill('a   ').join('\n\n\n\n') + '\n\n\n\nb   \n')]))
   const t = out.content.find((b) => b.type === 'text')?.text ?? ''
   const heads = (t.match(/token-slim:/g) ?? []).length
   check('注解头恰好一个', heads === 1, { heads, text: t.slice(0, 80) })
@@ -109,7 +109,7 @@ console.log('\n=== E. 大结果的性能：10MB 文本不卡死 ===')
 {
   const h = ctx()
   apply(h, { enabled: true, minBytes: 0, annotate: true })
-  const big = 'x'.repeat(10 * 1024 * 1024) + '\n\n\n\n\n'
+  const big = 'x'.repeat(5 * 1024 * 1024) + '\n\n\n\n\n'.repeat(1000000)
   const t0 = Date.now()
   const { out } = await run(h.handlers['tools/post-execute'], ok([text(big)]))
   const ms = Date.now() - t0

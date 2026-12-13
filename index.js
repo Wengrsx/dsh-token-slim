@@ -27,6 +27,11 @@ const ANSI = /(?:\x1b\[[0-9;?]*[ -/]*[@-~])|(?:\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
 /**
  * Collapse blank-line runs and drop per-line trailing whitespace.
  *
+ * Windows tool output arrives with CRLF line endings, so the carriage return
+ * sits at the end of every line and counts as trailing whitespace: trimming
+ * only spaces and tabs would leave it behind and negate most of the saving.
+ * The output is normalised to LF, which is what the model tokenises anyway.
+ *
  * Both transforms are pure functions of the input text: the same bytes always
  * produce the same output. That determinism is what keeps the rewritten result
  * stable in the session history, so the prefix cache keeps hitting.
@@ -36,7 +41,7 @@ function squeeze(text, maxBlankRun) {
   const out = []
   let blank = 0
   for (const line of lines) {
-    const trimmed = line.replace(/[ \t]+$/g, '')
+    const trimmed = line.replace(/[ \t\r]+$/g, '')
     if (trimmed.length === 0) {
       blank += 1
       if (blank <= maxBlankRun) out.push('')
@@ -70,11 +75,17 @@ function slimContent(content, config) {
     const after = Buffer.byteLength(text, 'utf8')
     const saved = before - after
     if (saved <= 0) return block
-    touched += 1
-    savedBytes += saved
     const pct = ((saved / before) * 100).toFixed(0)
     const header = config.annotate ? `\u2500\u2500\u2500 token-slim: ${saved}B (${pct}%) \u2500\u2500\u2500\n` : ''
-    return { type: 'text', text: header + text }
+    const candidate = header + text
+    // The annotation itself costs bytes. On a result whose saving is smaller
+    // than the header, sending the annotated form would be a net growth —
+    // keep the original instead. A candidate is only shipped when the whole
+    // block, header included, is strictly smaller than what came in.
+    if (Buffer.byteLength(candidate, 'utf8') >= before) return block
+    touched += 1
+    savedBytes += before - Buffer.byteLength(candidate, 'utf8')
+    return { type: 'text', text: candidate }
   })
   return { blocks, touched, savedBytes }
 }
