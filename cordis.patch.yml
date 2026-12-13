@@ -1,0 +1,10 @@
+- insert:
+    - id: token-slim
+      name: 'dsh-token-slim'
+      config:
+        enabled: true
+        minBytes: 600
+        maxBlankRun: 2
+        trimPerLine: true
+        stripAnsi: true
+        annotate: true
