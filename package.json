@@ -29,10 +29,10 @@
     "test.mjs",
     "waterfall-test.mjs",
     "edges-test.mjs",
-    "audit-ds.mjs"
+    "lossless-test.mjs"
   ],
   "scripts": {
-    "test": "node test.mjs && node waterfall-test.mjs && node edges-test.mjs"
+    "test": "node test.mjs && node waterfall-test.mjs && node edges-test.mjs && node lossless-test.mjs"
   },
   "dsh": {
     "bundle": {

@@ -25,15 +25,20 @@
 - 改变代码缩进/格式 — 缩进本身有语义
 - 删除 JSON 的键或空格 — 有些场景空格有语义
 
-## 两处真实的信息损失（必须知道）
+## 两处曾经的「信息损失」已经解决
 
-「零信息损失」这个说法对**大多数**场景成立，但有两处例外，都是有意为之，也都能关掉：
+早期版本为了省字节，直接删掉了行尾空白和多余空行，这确实丢信息。现在都不丢了：
 
-**行尾空白**。文件内容里 `line1   ` 和 `line1` 对模型是同一个词，但如果你让模型用 `read` 工具**检查这个文件有没有尾随空格**，它看不到了。`trimPerLine: false` 可关闭。
+**行尾空白按工具区分**。终端输出里的行尾空格是渲染填充，模型用不上；但**文件内容里它是数据**——如果你让模型检查「这个文件有没有尾随空格」，删了它就答不出来。所以 `preserveTools`（默认 `['read']`）里的工具输出**一个字节都不动**，其余工具照常清理。
 
-**空行数量**。连续 6 个空行压成 2 个后，模型数不出原本是 6 个。如果任务依赖精确的空行数（极少见），`maxBlankRun` 设成很大的值即可关闭。
+**空行数量可还原**。连着 40 个空行压成 2 个之后，输出里会有一行 `[+38 blank lines]`——被删掉的数量写在正文里，模型数得出来。而且只在空行段长过 `blankRunThreshold`（默认 20）时才动手，因为这个标记本身要花约 20 字节，短段压缩反而净变大。
 
-这两处是「省 token」与「保留元信息」的取舍。默认开启是因为绝大多数任务不需要这类元信息，而它们占了工具输出里相当一部分字节。
+两条额外的安全线：
+
+- **JSON 文档里绝不插标记**——多一行会让 payload 无法解析，比省那点字节糟得多
+- **净变大就放弃**——整个块（含注解头）必须严格小于输入，否则原样透传
+
+想要绝对的字节保真，把 `lossless: true` 打开：只去 ANSI 转义和 CRLF，空格和空行一个不动。
 
 ## 确定性是缓存的生命线
 
@@ -70,11 +75,14 @@ dsh plugin add /path/to/token-slim
       name: 'dsh-token-slim'
       config:
         enabled: true
-        minBytes: 600      # 小于此大小的结果跳过
-        maxBlankRun: 2     # 连续空行压到几个
-        trimPerLine: true  # 去行尾空白
-        stripAnsi: true    # 去 ANSI 转义
-        annotate: true     # 加一行「省了多少」的头
+        minBytes: 600            # 小于此大小的结果跳过
+        maxBlankRun: 2           # 压缩后保留几个空行
+        blankRunThreshold: 20    # 空行段至少这么长才压缩（标记成本）
+        trimPerLine: true        # 去行尾空白（preserveTools 除外）
+        stripAnsi: true          # 去 ANSI 转义
+        annotate: true           # 加一行「省了多少」的头
+        lossless: false          # true = 只去 ANSI/CRLF，别的一律不动
+        preserveTools: ['read']  # 这些工具的输出是文件内容，绝不改写
 ```
 
 ## 隐私
@@ -84,11 +92,16 @@ dsh plugin add /path/to/token-slim
 ## 测试
 
 ```bash
-node test.mjs
+node test.mjs            # 行为：确定性、ANSI、CRLF、压缩、跳过
+node waterfall-test.mjs  # 交互：value 形式、混合数组、10MB
+node edges-test.mjs      # 边界：中文按字节、阈值联动、JSON 安全
+node lossless-test.mjs   # 信息保真：行尾空白、空行可还原、lossless 模式
 ```
 
-覆盖三大类：
+69 项，重点覆盖：
 
-- **行为**：确定性（同输入同输出）、ANSI 剥离、CRLF 清除、空白压缩、小结果跳过、错误结果不碰、注解头不累积
-- **边界**：净变大时放弃改写（注解头成本>节省）、CRLF 的 \r、纯空白结果压到空、maxBlankRun 边界、中文按字节计账、非数组 content 透传
-- **交互**：value 形式透传、混合数组不误伤、10MB 结果 7ms 完成
+- **信息保真**：`read` 工具的输出零改动、空行数可还原、JSON 不被破坏
+- **确定性**：同输入必同输出（缓存的命脉）
+- **不注册工具**：工具 schema 属于前缀，多一个就打断缓存
+- **形状保持**：`value` 形式不透传、非数组 content 不改写
+- **净变大放弃**：注解头成本超过节省时原样透传

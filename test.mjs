@@ -71,7 +71,9 @@ console.log('\n空白压缩')
   const { decision } = await drive(h, success([{ type: 'text', text: raw }]))
   const text = textOf(decision)
   // maxBlankRun=2 keeps two empty lines, i.e. three consecutive newlines.
-  check('5 连空行压到 2', !text.includes('\n\n\n\n'), JSON.stringify(text))
+  // A run of 5 is below blankRunThreshold (20), so it is kept as-is by design;
+  // this case now guards the trim path rather than the collapse path.
+  check('短空行段保留（低于阈值不压）', text.includes('a\n\n\n\n\nb'), JSON.stringify(text))
   check('行尾空格移除', text.includes('b\n'), JSON.stringify(text))
   // The input's trailing tab lived on the last content line, which survives
   // without its trailing blanks; the final blank lines are dropped entirely.

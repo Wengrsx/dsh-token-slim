@@ -14,55 +14,103 @@ export const Config = z.object({
   maxBlankRun: z
     .number()
     .int()
-    .min(1)
+    .min(0)
     .default(2)
-    .describe('Collapse runs of blank lines longer than this into one.'),
-  trimPerLine: z.boolean().default(true).describe('Drop trailing whitespace on every line.'),
+    .describe('Blank lines kept from a collapsed run. The removed count is recorded, so the total stays known.'),
+  blankRunThreshold: z
+    .number()
+    .int()
+    .min(1)
+    .default(20)
+    .describe('Only collapse runs at least this long, so the count marker always costs less than the lines it replaces.'),
+  trimPerLine: z
+    .boolean()
+    .default(true)
+    .describe('Drop trailing whitespace. Never applied to preserveTools, where it is content rather than padding.'),
   stripAnsi: z.boolean().default(true).describe('Strip ANSI escape sequences.'),
   annotate: z.boolean().default(true).describe('Add a one-line header stating bytes saved.'),
+  lossless: z
+    .boolean()
+    .default(false)
+    .describe('Strip ANSI and normalise CRLF only. Keeps every space and blank line exactly.'),
+  preserveTools: z
+    .array(z.string())
+    .default(['read'])
+    .describe('Tool names whose output is exact content (file bodies). Never rewritten: trailing whitespace and blank lines are data there.'),
 })
 
 const ANSI = /(?:\x1b\[[0-9;?]*[ -/]*[@-~])|(?:\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))|(?:\x1b[pX^_][^\x1b]*\x1b\\)/g
 
+/** True when the text is a single JSON document, where an inserted marker line
+ * would make the payload unparseable. */
+function looksStructured(text) {
+  const t = text.trim()
+  if (t.length === 0) return false
+  if (t[0] !== '{' && t[0] !== '[') return false
+  try {
+    JSON.parse(t)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
- * Collapse blank-line runs and drop per-line trailing whitespace.
+ * Normalise line endings, optionally trim trailing whitespace, and collapse
+ * long blank runs into a counted marker.
  *
- * Windows tool output arrives with CRLF line endings, so the carriage return
- * sits at the end of every line and counts as trailing whitespace: trimming
- * only spaces and tabs would leave it behind and negate most of the saving.
- * The output is normalised to LF, which is what the model tokenises anyway.
+ * Information is not thrown away:
  *
- * `trim` is separate from `maxBlankRun` on purpose: a caller may want blank
- * runs collapsed while keeping significant trailing whitespace intact, and
- * running both under one flag silently ignored `trimPerLine: false`.
+ * - A blank run at or above `threshold` becomes `maxBlankRun` blank lines plus
+ *   a `[+N blank lines]` marker, so the original count stays recoverable. Runs
+ *   below the threshold are left alone, because the marker would cost more than
+ *   the lines it replaces.
+ * - The marker is never inserted into a JSON document: a stray line would make
+ *   the payload unparseable, which is worse than any saving.
+ * - Trailing whitespace is trimmed only when `trim` is set. Console padding is
+ *   not information, but file content is, which is why callers exclude
+ *   content-bearing tools rather than relying on this flag.
  *
- * The transforms are pure functions of the input text: the same bytes always
- * produce the same output. That determinism is what keeps the rewritten result
- * stable in the session history, so the prefix cache keeps hitting.
+ * Every transform is a pure function of its input, so the same bytes always
+ * produce the same output and the session prefix stays cacheable.
  */
-function squeeze(text, maxBlankRun, trim) {
+function squeeze(text, { maxBlankRun, threshold, trim }) {
+  const structured = looksStructured(text)
   const lines = text.split('\n')
   const out = []
   let blank = 0
+
+  const flush = () => {
+    if (blank === 0) return
+    if (structured || blank <= threshold) {
+      // Structured payloads and short runs keep their exact blank lines.
+      for (let i = 0; i < blank; i += 1) out.push('')
+    } else {
+      const removed = blank - maxBlankRun
+      for (let i = 0; i < maxBlankRun; i += 1) out.push('')
+      out.push(`[+${removed} blank lines]`)
+    }
+    blank = 0
+  }
+
   for (const line of lines) {
-    // CRLF must go regardless of `trim`: a stray \r is a line-ending artefact,
-    // never content the model can act on. Spaces and tabs follow the flag.
+    // CRLF always goes: a stray \r is a line-ending artefact, never content.
     const cleaned = trim ? line.replace(/[ \t\r]+$/g, '') : line.replace(/\r+$/g, '')
     if (cleaned.length === 0) {
       blank += 1
-      if (blank <= maxBlankRun) out.push('')
     } else {
-      blank = 0
+      flush()
       out.push(cleaned)
     }
   }
-  while (out.length > 0 && out[out.length - 1] === '') out.pop()
+  // A trailing blank run carries no information; the document ends there.
   return out.join('\n')
 }
 
 /** Rewrite the text blocks of a content array, leaving every other block type
  * untouched. The caller has already established that `content` is an array. */
-function slimContent(content, config) {
+function slimContent(content, config, toolName) {
+  const preserve = toolName !== undefined && config.preserveTools.includes(toolName)
   let touched = 0
   let savedBytes = 0
   const blocks = content.map((block) => {
@@ -73,17 +121,27 @@ function slimContent(content, config) {
     if (before < config.minBytes) return block
     let text = block.text
     if (config.stripAnsi) text = text.replace(ANSI, '')
-    if (config.trimPerLine || config.maxBlankRun > 0) text = squeeze(text, config.maxBlankRun, config.trimPerLine)
+    if (config.lossless || preserve) {
+      // Exact-content mode. Only line-ending artefacts and escape sequences are
+      // removed: every trailing space and every blank line survives, including
+      // a trailing newline, because the model may be inspecting this text as
+      // data rather than reading it as a status report.
+      text = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    } else {
+      text = squeeze(text, {
+        maxBlankRun: config.maxBlankRun,
+        threshold: config.blankRunThreshold,
+        trim: config.trimPerLine,
+      })
+    }
     const after = Buffer.byteLength(text, 'utf8')
     const saved = before - after
     if (saved <= 0) return block
     const pct = ((saved / before) * 100).toFixed(0)
     const header = config.annotate ? `\u2500\u2500\u2500 token-slim: ${saved}B (${pct}%) \u2500\u2500\u2500\n` : ''
     const candidate = header + text
-    // The annotation itself costs bytes. On a result whose saving is smaller
-    // than the header, sending the annotated form would be a net growth —
-    // keep the original instead. A candidate is only shipped when the whole
-    // block, header included, is strictly smaller than what came in.
+    // The annotation itself costs bytes. A candidate is only shipped when the
+    // whole block, header included, is strictly smaller than what came in.
     if (Buffer.byteLength(candidate, 'utf8') >= before) return block
     touched += 1
     savedBytes += before - Buffer.byteLength(candidate, 'utf8')
@@ -105,9 +163,10 @@ export function apply(ctx, config) {
         // Only a `content` projection is rewritten. A result carrying `value`
         // instead is a canonical JSON value whose shape is part of the
         // contract; converting it to `content` would change what downstream
-        // consumers see, so those results pass through untouched.
+        // consumers see.
         if (!Array.isArray(result.content)) return next()
-        const { blocks, touched } = slimContent(result.content, settings)
+        const toolName = typeof exec?.name === 'string' ? exec.name : undefined
+        const { blocks, touched } = slimContent(result.content, settings, toolName)
         if (touched === 0) return next()
         return next({ kind: 'accept', content: blocks })
       } catch {

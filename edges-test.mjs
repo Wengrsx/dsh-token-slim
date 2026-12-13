@@ -87,21 +87,34 @@ console.log('\n=== D. 注解头自身的成本：小块结果加头反而变大�
   check('净结果不变大（头抵消时就放弃改写）', after <= before, { before, after })
 }
 
-console.log('\n=== E. maxBlankRun 边界值 ===')
+console.log('\n=== E. maxBlankRun 与阈值联动 ===')
 {
-  const h = ctx()
-  apply(h, { enabled: true, minBytes: 0, annotate: false, maxBlankRun: 1 })
-  const raw = 'a\n\n\n\nb'   // 3 个空行
-  const { decision } = await slim(h, [{ type: 'text', text: raw }])
-  const t = decision.content[0].text
-  // maxBlankRun=1 => 保留 1 个空行 => a\n\nb
-  check('maxBlankRun=1 时 3 空行压到 1', t === 'a\n\nb', JSON.stringify(t))
+  // A run below blankRunThreshold is kept, so maxBlankRun only applies once the
+  // run is long enough for the count marker to pay for itself (~20 bytes).
+  async function run(params, raw) {
+    const h = ctx()
+    apply(h, { enabled: true, minBytes: 0, annotate: false, ...params })
+    const captured = []
+    await h.handlers['tools/post-execute'](
+      { name: 'pwsh', arguments: {} },
+      { kind: 'success', content: [{ type: 'text', text: raw }] },
+      (d) => { captured.push(d); return d ?? { kind: 'success', content: [{ type: 'text', text: raw }] } },
+    )
+    return captured[0]
+  }
 
-  const h2 = ctx()
-  apply(h2, { enabled: true, minBytes: 0, annotate: false, maxBlankRun: 1 })
-  const raw2 = 'a\n\nb'   // 恰好 1 个空行，无需清理
-  const { captured: cap2 } = await slim(h2, [{ type: 'text', text: raw2 }])
-  check('恰好 1 空行时透传', cap2[0] === undefined, cap2[0])
+  const longRun = 'a\n' + '\n'.repeat(60) + 'b'
+  const above = await run({ maxBlankRun: 1, blankRunThreshold: 20 }, longRun)
+  const aboveText = above?.content?.[0]?.text ?? longRun
+  check('阈值以上的长空行段被压缩并加标记', aboveText.includes('[+') && aboveText.includes('blank lines'), JSON.stringify(aboveText.slice(0, 40)))
+
+  const below = await run({ maxBlankRun: 1, blankRunThreshold: 100 }, longRun)
+  check('阈值以下原样透传', below === undefined, below)
+
+  // 短段：即使阈值很低，标记成本也超过收益，应放弃
+  const shortRun = 'a\n\n\n\nb'
+  const short = await run({ maxBlankRun: 1, blankRunThreshold: 2 }, shortRun)
+  check('短段因净变大而放弃改写', short === undefined, short)
 }
 
 console.log('\n=== F. 只有空白的结果 ===')
