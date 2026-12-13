@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Token slim",
+    "description": "Deterministic byte-level slimming of tool results. Strips ANSI escapes and trailing whitespace — bytes that carry no information for the model. Same input always produces the same output, so the session prefix stays cacheable. Observation of nothing: it never truncates, summarizes, or reorders content.",
+    "detail": "docs/DETAIL.md"
+  }
+}
