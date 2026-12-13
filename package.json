@@ -28,7 +28,8 @@
     "LICENSE",
     "test.mjs",
     "waterfall-test.mjs",
-    "edges-test.mjs"
+    "edges-test.mjs",
+    "audit-ds.mjs"
   ],
   "scripts": {
     "test": "node test.mjs && node waterfall-test.mjs && node edges-test.mjs"

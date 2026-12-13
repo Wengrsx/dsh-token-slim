@@ -32,35 +32,37 @@ const ANSI = /(?:\x1b\[[0-9;?]*[ -/]*[@-~])|(?:\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
  * only spaces and tabs would leave it behind and negate most of the saving.
  * The output is normalised to LF, which is what the model tokenises anyway.
  *
- * Both transforms are pure functions of the input text: the same bytes always
+ * `trim` is separate from `maxBlankRun` on purpose: a caller may want blank
+ * runs collapsed while keeping significant trailing whitespace intact, and
+ * running both under one flag silently ignored `trimPerLine: false`.
+ *
+ * The transforms are pure functions of the input text: the same bytes always
  * produce the same output. That determinism is what keeps the rewritten result
  * stable in the session history, so the prefix cache keeps hitting.
  */
-function squeeze(text, maxBlankRun) {
+function squeeze(text, maxBlankRun, trim) {
   const lines = text.split('\n')
   const out = []
   let blank = 0
   for (const line of lines) {
-    const trimmed = line.replace(/[ \t\r]+$/g, '')
-    if (trimmed.length === 0) {
+    // CRLF must go regardless of `trim`: a stray \r is a line-ending artefact,
+    // never content the model can act on. Spaces and tabs follow the flag.
+    const cleaned = trim ? line.replace(/[ \t\r]+$/g, '') : line.replace(/\r+$/g, '')
+    if (cleaned.length === 0) {
       blank += 1
       if (blank <= maxBlankRun) out.push('')
     } else {
       blank = 0
-      out.push(trimmed)
+      out.push(cleaned)
     }
   }
   while (out.length > 0 && out[out.length - 1] === '') out.pop()
   return out.join('\n')
 }
 
-/** Rewrite text blocks in an array-form content. Non-array content is passed
- * through untouched: rewriting it would change the result's shape, and a
- * downstream consumer expecting the original form would break. */
+/** Rewrite the text blocks of a content array, leaving every other block type
+ * untouched. The caller has already established that `content` is an array. */
 function slimContent(content, config) {
-  if (!Array.isArray(content)) {
-    return { blocks: content, touched: 0, savedBytes: 0 }
-  }
   let touched = 0
   let savedBytes = 0
   const blocks = content.map((block) => {
@@ -71,7 +73,7 @@ function slimContent(content, config) {
     if (before < config.minBytes) return block
     let text = block.text
     if (config.stripAnsi) text = text.replace(ANSI, '')
-    if (config.trimPerLine || config.maxBlankRun > 0) text = squeeze(text, config.maxBlankRun)
+    if (config.trimPerLine || config.maxBlankRun > 0) text = squeeze(text, config.maxBlankRun, config.trimPerLine)
     const after = Buffer.byteLength(text, 'utf8')
     const saved = before - after
     if (saved <= 0) return block
@@ -100,9 +102,12 @@ export function apply(ctx, config) {
       // failure must never turn into a broken tool result.
       if (!result || result.kind !== 'success') return next()
       try {
-        const content = result.content ?? result.value
-        if (content === undefined || content === null) return next()
-        const { blocks, touched } = slimContent(content, settings)
+        // Only a `content` projection is rewritten. A result carrying `value`
+        // instead is a canonical JSON value whose shape is part of the
+        // contract; converting it to `content` would change what downstream
+        // consumers see, so those results pass through untouched.
+        if (!Array.isArray(result.content)) return next()
+        const { blocks, touched } = slimContent(result.content, settings)
         if (touched === 0) return next()
         return next({ kind: 'accept', content: blocks })
       } catch {
