@@ -1,0 +1,46 @@
+{
+  "name": "dsh-token-slim",
+  "version": "1.0.0",
+  "description": "Deterministic byte-level slimming of tool results. Zero information loss: ANSI escapes and trailing whitespace carry nothing the model can use. Same input always produces the same output, so the session prefix stays cacheable.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek",
+    "cordis",
+    "token",
+    "compression",
+    "lossless"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "test.mjs",
+    "waterfall-test.mjs"
+  ],
+  "scripts": {
+    "test": "node test.mjs && node waterfall-test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}
