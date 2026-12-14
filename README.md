@@ -95,13 +95,14 @@ dsh plugin add /path/to/token-slim
 node test.mjs            # 行为：确定性、ANSI、CRLF、压缩、跳过
 node waterfall-test.mjs  # 交互：value 形式、混合数组、10MB
 node edges-test.mjs      # 边界：中文按字节、阈值联动、JSON 安全
-node lossless-test.mjs   # 信息保真：行尾空白、空行可还原、lossless 模式
+node lossless-test.mjs   # 信息保真：行尾空白、空行可还原、preserveTools 零改动
 ```
 
-69 项，重点覆盖：
+73 项，重点覆盖：
 
-- **信息保真**：`read` 工具的输出零改动、空行数可还原、JSON 不被破坏
+- **信息保真**：`read` 工具的输出零改动（含 ANSI 与 CRLF）、空行数可还原、JSON 不被破坏
 - **确定性**：同输入必同输出（缓存的命脉）
 - **不注册工具**：工具 schema 属于前缀，多一个就打断缓存
 - **形状保持**：`value` 形式不透传、非数组 content 不改写
 - **净变大放弃**：注解头成本超过节省时原样透传
+- **边界**：阈值等于空行数时压缩、`maxBlankRun` 大于空行数不产生负标记
