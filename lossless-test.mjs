@@ -153,5 +153,43 @@ console.log('\n=== 11. 空行数恰好等于阈值时压缩（at least 语义）
   if (m) check('数量正确（25 空行保留 2，删 23）', Number(m[1]) === 23, m[1])
 }
 
+console.log('\n=== 12. 带 ANSI 的 JSON：剥离后仍是合法 JSON，且不加注解头 ===')
+{
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0 })
+  const base = JSON.stringify({ a: 1, b: 'x'.repeat(300), c: [1, 2, 3] }, null, 2)
+  const colored = base.split('\n').map((l) => `\x1b[36m${l}\x1b[0m`).join('\n')
+  const { decision } = await drive(h, { kind: 'success', content: [{ type: 'text', text: colored }] }, 'pwsh')
+  const out = decision?.content?.[0]?.text ?? colored
+  check('JSON 仍可解析', (() => { try { JSON.parse(out); return true } catch { return false } })(), out.slice(0, 60))
+  check('不加注解头（否则破坏结构）', !out.includes('token-slim'), out.slice(0, 60))
+}
+
+console.log('\n=== 13. YAML 文档（有缩进/列表）：不加注解头 ===')
+{
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0 })
+  // 真实 YAML 有缩进嵌套或列表项；平铺的 key: value 与日志不可区分，按文本处理
+  const yaml = [
+    'services:',
+    ...Array.from({ length: 30 }, (_, i) => `  svc${i}:${' '.repeat(20)}`),
+    '  enabled: true',
+  ].join('\n')
+  const { decision } = await drive(h, { kind: 'success', content: [{ type: 'text', text: yaml }] }, 'pwsh')
+  const out = decision?.content?.[0]?.text ?? yaml
+  check('YAML 不加注解头', !out.includes('token-slim'), out.slice(0, 60))
+  check('YAML 行尾仍被清理', !out.includes(' ' + ' '.repeat(19)), out.slice(0, 40))
+}
+
+console.log('\n=== 14. 平铺 key: value 视为普通文本（与日志不可区分）===')
+{
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0 })
+  const flat = Array.from({ length: 60 }, (_, i) => `key${i}: value${i}${' '.repeat(20)}`).join('\n')
+  const { decision } = await drive(h, { kind: 'success', content: [{ type: 'text', text: flat }] }, 'pwsh')
+  const out = decision?.content?.[0]?.text ?? flat
+  check('平铺 key: value 照常处理', out.includes('token-slim'), out.slice(0, 60))
+}
+
 console.log(fails === 0 ? '\nALL PASS' : `\n${fails} FAILURE(S)`)
 process.exit(fails === 0 ? 0 : 1)

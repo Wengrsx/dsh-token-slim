@@ -41,18 +41,36 @@ export const Config = z.object({
 
 const ANSI = /(?:\x1b\[[0-9;?]*[ -/]*[@-~])|(?:\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))|(?:\x1b[pX^_][^\x1b]*\x1b\\)/g
 
-/** True when the text is a single JSON document, where an inserted marker line
- * would make the payload unparseable. */
+/** True when the text looks like a machine-parseable document (JSON or YAML),
+ * where an inserted annotation line would corrupt the structure.
+ *
+ * JSON is solved by actual parsing. YAML has no cheap exact test, so the signal
+ * has to be structural rather than textual: a `---` header, an indented child
+ * line, or a `- ` list item. Plain `key: value` lines are deliberately not
+ * enough — ordinary logs look exactly like that (`Error0: something failed`),
+ * and treating them as YAML would skip the saving for the most common tool
+ * output there is. Being conservative here means a YAML-ish log gets a header
+ * (harmless for reading), while a real document never does. */
 function looksStructured(text) {
   const t = text.trim()
   if (t.length === 0) return false
-  if (t[0] !== '{' && t[0] !== '[') return false
-  try {
-    JSON.parse(t)
-    return true
-  } catch {
-    return false
+  if (t[0] === '{' || t[0] === '[') {
+    try {
+      JSON.parse(t)
+      return true
+    } catch {
+      return false
+    }
   }
+  const lines = t.split('\n')
+  if (lines[0].trim() === '---') return true
+  // YAML structural markers: indented lines or list items.
+  const hasIndent = lines.some((line) => /^[ \t]+\S/.test(line) && line.trim().length > 0)
+  const hasListItem = lines.some((line) => /^[ \t]*-[ \t]+\S/.test(line))
+  if (!hasIndent && !hasListItem) return false
+  const nonEmpty = lines.map((line) => line.trim()).filter((line) => line.length > 0)
+  const keyed = nonEmpty.filter((line) => /^[A-Za-z0-9_-][A-Za-z0-9_.-]*:(\s|$)/.test(line)).length
+  return keyed >= nonEmpty.length * 0.5
 }
 
 /**
@@ -146,7 +164,14 @@ function slimContent(content, config, toolName) {
     const saved = before - after
     if (saved <= 0) return block
     const pct = ((saved / before) * 100).toFixed(0)
-    const header = config.annotate ? `\u2500\u2500\u2500 token-slim: ${saved}B (${pct}%) \u2500\u2500\u2500\n` : ''
+    // A JSON payload must stay parseable: the annotation header is a prefix line
+    // and the blank-run marker is a line inside the document, either of which
+    // turns `{...}` into a syntax error. Structured results get the byte saving
+    // but no marker.
+    const structured = looksStructured(text)
+    const header = config.annotate && !structured
+      ? `\u2500\u2500\u2500 token-slim: ${saved}B (${pct}%) \u2500\u2500\u2500\n`
+      : ''
     const candidate = header + text
     // The annotation itself costs bytes. A candidate is only shipped when the
     // whole block, header included, is strictly smaller than what came in.
