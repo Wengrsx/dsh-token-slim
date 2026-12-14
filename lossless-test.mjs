@@ -120,5 +120,38 @@ console.log('\n=== 8. preserveTools 可自定义 ===')
   check('未列入的工具仍处理', t2, t2)
 }
 
+console.log('\n=== 9. preserveTools 一个字节都不动（含 ANSI 和 CRLF）===')
+{
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0, annotate: false })
+  // read 的输出若有 ANSI 或 CRLF，同样不能动：preserve 先于所有变换
+  const raw = '\x1b[31mred\x1b[0m\r\nline   \n'
+  const { touched } = await drive(h, { kind: 'success', content: [{ type: 'text', text: raw }] }, 'read')
+  check('read 带 ANSI/CRLF 也原样保留', !touched, touched)
+}
+
+console.log('\n=== 10. maxBlankRun 大于空行数时不产生负标记 ===')
+{
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0, annotate: false, maxBlankRun: 30, blankRunThreshold: 25 })
+  const raw = 'a\n' + '\n'.repeat(27) + 'b' + 'x'.repeat(2000)
+  const { decision } = await drive(h, { kind: 'success', content: [{ type: 'text', text: raw }] }, 'pwsh')
+  const out = decision?.content?.[0]?.text ?? raw
+  check('无负数标记', !/\[\+-\d+ blank lines\]/.test(out), out.slice(0, 60))
+}
+
+console.log('\n=== 11. 空行数恰好等于阈值时压缩（at least 语义）===')
+{
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0, annotate: false, maxBlankRun: 2, blankRunThreshold: 25 })
+  // 25 个空行 = 26 个 \n
+  const raw = 'a' + '\n'.repeat(26) + 'b' + 'x'.repeat(2000)
+  const { decision } = await drive(h, { kind: 'success', content: [{ type: 'text', text: raw }] }, 'pwsh')
+  const out = decision?.content?.[0]?.text ?? raw
+  const m = out.match(/\[\+(\d+) blank lines\]/)
+  check('等于阈值也压缩', m !== null, out.slice(0, 40))
+  if (m) check('数量正确（25 空行保留 2，删 23）', Number(m[1]) === 23, m[1])
+}
+
 console.log(fails === 0 ? '\nALL PASS' : `\n${fails} FAILURE(S)`)
 process.exit(fails === 0 ? 0 : 1)

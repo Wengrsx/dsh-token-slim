@@ -21,7 +21,7 @@ export const Config = z.object({
     .number()
     .int()
     .min(1)
-    .default(20)
+    .default(25)
     .describe('Only collapse runs at least this long, so the count marker always costs less than the lines it replaces.'),
   trimPerLine: z
     .boolean()
@@ -82,12 +82,15 @@ function squeeze(text, { maxBlankRun, threshold, trim }) {
 
   const flush = () => {
     if (blank === 0) return
-    if (structured || blank <= threshold) {
-      // Structured payloads and short runs keep their exact blank lines.
+    // "At least this long": a run exactly at the threshold is collapsed too.
+    // keep is capped at blank, so a maxBlankRun larger than the run can never
+    // produce a negative count or grow the text.
+    const keep = Math.min(maxBlankRun, blank)
+    if (structured || blank < threshold || keep === blank) {
       for (let i = 0; i < blank; i += 1) out.push('')
     } else {
-      const removed = blank - maxBlankRun
-      for (let i = 0; i < maxBlankRun; i += 1) out.push('')
+      const removed = blank - keep
+      for (let i = 0; i < keep; i += 1) out.push('')
       out.push(`[+${removed} blank lines]`)
     }
     blank = 0
@@ -119,13 +122,18 @@ function slimContent(content, config, toolName) {
     }
     const before = Buffer.byteLength(block.text, 'utf8')
     if (before < config.minBytes) return block
+    // `preserve` is checked first and short-circuits every transform: the
+    // output of a content-bearing tool is data, and "never rewritten" has to
+    // mean exactly that — not even the line-ending normalisation or ANSI
+    // stripping that every other result gets.
+    if (preserve) return block
     let text = block.text
     if (config.stripAnsi) text = text.replace(ANSI, '')
-    if (config.lossless || preserve) {
-      // Exact-content mode. Only line-ending artefacts and escape sequences are
-      // removed: every trailing space and every blank line survives, including
-      // a trailing newline, because the model may be inspecting this text as
-      // data rather than reading it as a status report.
+    if (config.lossless) {
+      // Exact-content mode. Only line-ending artefacts and escape sequences
+      // are removed: every trailing space and every blank line survives,
+      // including a trailing newline, because the model may be inspecting this
+      // text as data rather than reading it as a status report.
       text = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
     } else {
       text = squeeze(text, {

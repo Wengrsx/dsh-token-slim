@@ -5,7 +5,7 @@
         enabled: true
         minBytes: 600
         maxBlankRun: 2
-        blankRunThreshold: 20
+        blankRunThreshold: 25
         trimPerLine: true
         stripAnsi: true
         annotate: true

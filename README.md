@@ -31,7 +31,7 @@
 
 **行尾空白按工具区分**。终端输出里的行尾空格是渲染填充，模型用不上；但**文件内容里它是数据**——如果你让模型检查「这个文件有没有尾随空格」，删了它就答不出来。所以 `preserveTools`（默认 `['read']`）里的工具输出**一个字节都不动**，其余工具照常清理。
 
-**空行数量可还原**。连着 40 个空行压成 2 个之后，输出里会有一行 `[+38 blank lines]`——被删掉的数量写在正文里，模型数得出来。而且只在空行段长过 `blankRunThreshold`（默认 20）时才动手，因为这个标记本身要花约 20 字节，短段压缩反而净变大。
+**空行数量可还原**。连着 40 个空行压成 2 个之后，输出里会有一行 `[+38 blank lines]`——被删掉的数量写在正文里，模型数得出来。而且只在空行段长过 `blankRunThreshold`（默认 25）时才动手，因为这个标记本身要花约 20 字节，短段压缩反而净变大。
 
 两条额外的安全线：
 
@@ -77,7 +77,7 @@ dsh plugin add /path/to/token-slim
         enabled: true
         minBytes: 600            # 小于此大小的结果跳过
         maxBlankRun: 2           # 压缩后保留几个空行
-        blankRunThreshold: 20    # 空行段至少这么长才压缩（标记成本）
+        blankRunThreshold: 25    # 空行段至少这么长才压缩（标记成本）
         trimPerLine: true        # 去行尾空白（preserveTools 除外）
         stripAnsi: true          # 去 ANSI 转义
         annotate: true           # 加一行「省了多少」的头
