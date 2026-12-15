@@ -64,10 +64,13 @@ function looksStructured(text) {
   }
   const lines = t.split('\n')
   if (lines[0].trim() === '---') return true
-  // YAML structural markers: indented lines or list items.
-  const hasIndent = lines.some((line) => /^[ \t]+\S/.test(line) && line.trim().length > 0)
+  // YAML structural markers: a list item or an indented child line.
+  // A list item alone is enough: `- item` lines are a valid YAML sequence, and
+  // a flat sequence has no `key:` lines for the keyed check below to match.
   const hasListItem = lines.some((line) => /^[ \t]*-[ \t]+\S/.test(line))
-  if (!hasIndent && !hasListItem) return false
+  if (hasListItem) return true
+  const hasIndent = lines.some((line) => /^[ \t]+\S/.test(line))
+  if (!hasIndent) return false
   const nonEmpty = lines.map((line) => line.trim()).filter((line) => line.length > 0)
   const keyed = nonEmpty.filter((line) => /^[A-Za-z0-9_-][A-Za-z0-9_.-]*:(\s|$)/.test(line)).length
   return keyed >= nonEmpty.length * 0.5
@@ -169,7 +172,10 @@ function slimContent(content, config, toolName) {
     // turns `{...}` into a syntax error. Structured results get the byte saving
     // but no marker.
     const structured = looksStructured(text)
-    const header = config.annotate && !structured
+    // `lossless` promises only ANSI and line-ending removal, so it does not
+    // prepend an annotation line either: a header is an added line, which is
+    // exactly what lossless is meant to keep out.
+    const header = config.annotate && !config.lossless && !structured
       ? `\u2500\u2500\u2500 token-slim: ${saved}B (${pct}%) \u2500\u2500\u2500\n`
       : ''
     const candidate = header + text

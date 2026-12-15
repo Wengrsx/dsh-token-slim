@@ -191,5 +191,34 @@ console.log('\n=== 14. 平铺 key: value 视为普通文本（与日志不可区
   check('平铺 key: value 照常处理', out.includes('token-slim'), out.slice(0, 60))
 }
 
+console.log('\n=== 15. 纯列表 YAML（只有 - 项）不加头、不插标记 ===')
+{
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0 })
+  const list = Array.from({ length: 60 }, (_, i) => `- item${i}${' '.repeat(20)}`).join('\n') + '\n'
+  const { decision } = await drive(h, { kind: 'success', content: [{ type: 'text', text: list }] }, 'pwsh')
+  const out = decision?.content?.[0]?.text ?? list
+  check('纯列表 YAML 不加注解头', !out.includes('token-slim'), out.slice(0, 60))
+  check('纯列表 YAML 行尾仍被清理', !out.includes(' ' + ' '.repeat(19)), out.slice(0, 40))
+
+  // 长空行段也不能被替换成标记：那是列表里的空行，改成标记就不是 YAML 了
+  const withBlanks = ['- item0', ...Array(100).fill(''), '- item1', 'y'.repeat(800)].join('\n')
+  const { decision: d2 } = await drive(h, { kind: 'success', content: [{ type: 'text', text: withBlanks }] }, 'pwsh')
+  const out2 = d2?.content?.[0]?.text ?? withBlanks
+  check('纯列表 YAML 不插空行标记', !out2.includes('blank lines'), out2.slice(0, 80))
+}
+
+console.log('\n=== 16. lossless 模式不加注解头 ===')
+{
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0, lossless: true })
+  // 带 ANSI，保证有净节省 —— 否则加头判定根本不会走到
+  const raw = Array.from({ length: 40 }, () => '\x1b[32mline\x1b[0m   ').join('\n') + '\n'
+  const { decision } = await drive(h, { kind: 'success', content: [{ type: 'text', text: raw }] }, 'pwsh')
+  const out = decision?.content?.[0]?.text ?? raw
+  check('lossless 不加注解头', !out.includes('token-slim'), out.slice(0, 60))
+  check('lossless 仍保留行尾空格', out.includes('line   '), out.slice(0, 40))
+}
+
 console.log(fails === 0 ? '\nALL PASS' : `\n${fails} FAILURE(S)`)
 process.exit(fails === 0 ? 0 : 1)
