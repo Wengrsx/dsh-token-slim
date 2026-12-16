@@ -19,14 +19,16 @@ function ctx() {
 }
 
 async function slim(h, content, cfgPatch) {
-  const captured = []
+  const result = { isError: false, content }
+  const inner = { kind: 'accept' }
   const out = await h.handlers['tools/post-execute'](
     { name: 't', arguments: {} },
-    { kind: 'success', content },
-    (d) => { captured.push(d); return d ?? { kind: 'success', content } }
+    result,
+    () => inner
   )
-  return { out, captured, decision: captured[0], body: (i = 0) => {
-    const src = captured[0]?.content ?? content
+  const decision = out === inner ? undefined : out
+  return { out, captured: decision === undefined ? [] : [decision], decision, body: (i = 0) => {
+    const src = decision?.content ?? content
     const b = Array.isArray(src) ? src[i] : src
     return b?.type === 'text' ? b.text : undefined
   } }
@@ -94,13 +96,13 @@ console.log('\n=== E. maxBlankRun 与阈值联动 ===')
   async function run(params, raw) {
     const h = ctx()
     apply(h, { enabled: true, minBytes: 0, annotate: false, ...params })
-    const captured = []
-    await h.handlers['tools/post-execute'](
+    const inner = { kind: 'accept' }
+    const out = await h.handlers['tools/post-execute'](
       { name: 'pwsh', arguments: {} },
-      { kind: 'success', content: [{ type: 'text', text: raw }] },
-      (d) => { captured.push(d); return d ?? { kind: 'success', content: [{ type: 'text', text: raw }] } },
+      { isError: false, content: [{ type: 'text', text: raw }] },
+      () => inner,
     )
-    return captured[0]
+    return out === inner ? undefined : out
   }
 
   const longRun = 'a\n' + '\n'.repeat(60) + 'b'

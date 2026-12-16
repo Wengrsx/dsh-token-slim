@@ -131,6 +131,22 @@ function squeeze(text, { maxBlankRun, threshold, trim }) {
   return out.join('\n')
 }
 
+/** Build the annotation line whose claimed saving is the *net* saving of the
+ * whole block, including the line's own bytes. Iterating to a fixed point
+ * keeps the claim honest when the number of digits changes the header length. */
+function annotationHeader(before, after) {
+  let net = before - after
+  for (let i = 0; i < 8; i += 1) {
+    if (net <= 0) return undefined
+    const pct = ((net / before) * 100).toFixed(0)
+    const header = `\u2500\u2500\u2500 token-slim: ${net}B (${pct}%) \u2500\u2500\u2500\n`
+    const measured = before - after - Buffer.byteLength(header, 'utf8')
+    if (measured === net) return header
+    net = measured
+  }
+  return undefined
+}
+
 /** Rewrite the text blocks of a content array, leaving every other block type
  * untouched. The caller has already established that `content` is an array. */
 function slimContent(content, config, toolName) {
@@ -164,9 +180,7 @@ function slimContent(content, config, toolName) {
       })
     }
     const after = Buffer.byteLength(text, 'utf8')
-    const saved = before - after
-    if (saved <= 0) return block
-    const pct = ((saved / before) * 100).toFixed(0)
+    if (before - after <= 0) return block
     // A JSON payload must stay parseable: the annotation header is a prefix line
     // and the blank-run marker is a line inside the document, either of which
     // turns `{...}` into a syntax error. Structured results get the byte saving
@@ -175,16 +189,22 @@ function slimContent(content, config, toolName) {
     // `lossless` promises only ANSI and line-ending removal, so it does not
     // prepend an annotation line either: a header is an added line, which is
     // exactly what lossless is meant to keep out.
-    const header = config.annotate && !config.lossless && !structured
-      ? `\u2500\u2500\u2500 token-slim: ${saved}B (${pct}%) \u2500\u2500\u2500\n`
-      : ''
+    let header = ''
+    if (config.annotate && !config.lossless && !structured) {
+      header = annotationHeader(before, after)
+      // The annotation's own bytes can outweigh a small saving. When no
+      // self-consistent claim fits, the block is left untouched.
+      if (header === undefined) return block
+    }
     const candidate = header + text
     // The annotation itself costs bytes. A candidate is only shipped when the
     // whole block, header included, is strictly smaller than what came in.
     if (Buffer.byteLength(candidate, 'utf8') >= before) return block
     touched += 1
     savedBytes += before - Buffer.byteLength(candidate, 'utf8')
-    return { type: 'text', text: candidate }
+    // Keep every field the caller attached to the block (cache_control, id,
+    // provider metadata); only the text changes.
+    return { ...block, text: candidate }
   })
   return { blocks, touched, savedBytes }
 }
@@ -196,20 +216,31 @@ export function apply(ctx, config) {
   return ctx.effect(() => {
     const disposePost = ctx.on('tools/post-execute', async (exec, result, next) => {
       // Errors carry their own semantics and are never rewritten; a slimming
-      // failure must never turn into a broken tool result.
-      if (!result || result.kind !== 'success') return next()
+      // failure must never turn into a broken tool result. `tools/post-execute`
+      // receives a ToolExecutionResult whose success flag is `isError: false` —
+      // there is no `kind` field on it (that belongs to tool-result commands).
+      if (!result || result.isError === true) return next()
+      // Cordis' waterfall `next()` takes no arguments: the listener submits its
+      // decision by returning it. Call downstream first, then rewrite the
+      // accepted content it decided on.
+      const decision = await next()
       try {
-        // Only a `content` projection is rewritten. A result carrying `value`
-        // instead is a canonical JSON value whose shape is part of the
-        // contract; converting it to `content` would change what downstream
-        // consumers see.
-        if (!Array.isArray(result.content)) return next()
+        if (decision?.kind !== 'accept') return decision
+        // A downstream listener that replaces the canonical `value` wins; the
+        // content it rendered is derived from that value, so leave it alone.
+        if (decision.value !== undefined) return decision
+        // Only the model-facing `content` projection is rewritten. The
+        // canonical `value` on the same result stays untouched, and a result
+        // without an array `content` is left alone: replacing it would change
+        // the shape downstream consumers see.
+        const content = decision.content !== undefined ? decision.content : result.content
+        if (!Array.isArray(content)) return decision
         const toolName = typeof exec?.name === 'string' ? exec.name : undefined
-        const { blocks, touched } = slimContent(result.content, settings, toolName)
-        if (touched === 0) return next()
-        return next({ kind: 'accept', content: blocks })
+        const { blocks, touched } = slimContent(content, settings, toolName)
+        if (touched === 0) return decision
+        return { ...decision, content: blocks }
       } catch {
-        return next()
+        return decision
       }
     })
     return () => {

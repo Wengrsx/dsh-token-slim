@@ -26,20 +26,24 @@ function makeCtx() {
   return ctx
 }
 
-const success = (content) => ({ kind: 'success', content })
-const error = (message) => ({ kind: 'error', message })
+// Mirrors the real ToolExecutionResult from dsh-tools: success is `isError: false`,
+// there is no `kind` field on a tool result.
+const success = (content) => ({ isError: false, content })
+const error = (message) => ({ isError: true, content: [{ type: 'text', text: message }], error: { message } })
 
-/** Drive one post-execute call. `captured` holds what next() received, or
- * undefined when the plugin let the pipeline accept the original untouched. */
+/** Drive one post-execute call under the real cordis waterfall contract:
+ * `next()` takes no arguments and returns the downstream decision; a listener
+ * changes the outcome by returning its own decision. `captured` holds the
+ * returned decision when the plugin changed it, and is empty on passthrough. */
 async function drive(h, result) {
   const listener = h.handlers['tools/post-execute']
-  const captured = []
+  const inner = { kind: 'accept' }
   const decision = await listener(
     { name: 'test-tool', arguments: {} },
     result,
-    (d) => { captured.push(d); return d ?? result }
+    () => inner
   )
-  return { decision, captured }
+  return { decision, captured: decision === inner ? [] : [decision] }
 }
 
 function textOf(decision) {
@@ -138,12 +142,49 @@ console.log('\n不碰非文本块')
   check('image 原样保留', decision.content.some((b) => b === block), 'identity preserved')
 }
 
-console.log('\n不碰无内容的成功')
+console.log('\n不碰无 content 的成功')
 {
   const h = makeCtx()
   apply(h, CONFIG)
-  const { captured } = await drive(h, { kind: 'success' })
+  const { captured } = await drive(h, { isError: false })
   check('无 content 时透传', captured[0] === undefined, captured[0])
+}
+
+console.log('\n宿主真实契约：kind 字段不存在，isError 是判别器')
+{
+  const h = makeCtx()
+  apply(h, { ...CONFIG, annotate: false })
+  // 真实 tools/post-execute 的 success 结果没有 kind 字段，只有 isError: false
+  const raw = 'x'.repeat(700) + '   \n'
+  const { decision } = await drive(h, { isError: false, content: [{ type: 'text', text: raw }] })
+  check('isError:false 结果被改写', decision?.kind === 'accept' && decision.content[0].text !== raw, decision?.content?.[0]?.text?.slice(0, 30))
+  const err = await drive(h, { isError: true, error: { message: 'boom' }, content: [{ type: 'text', text: raw }] })
+  check('isError:true 结果透传', err.captured[0] === undefined, err.captured[0])
+}
+
+console.log('\n文本块上的额外字段必须保留')
+{
+  const h = makeCtx()
+  apply(h, { ...CONFIG, annotate: false })
+  const raw = 'x'.repeat(700) + '   \n'
+  const extra = { cache_control: { type: 'ephemeral' }, id: 'blk-1', providerMeta: { k: 1 } }
+  const { decision } = await drive(h, { isError: false, content: [{ type: 'text', text: raw, ...extra }] })
+  const block = decision?.content?.[0]
+  check('cache_control 保留', block && 'cache_control' in block, block)
+  check('id 保留', block?.id === 'blk-1', block)
+  check('providerMeta 保留', block?.providerMeta?.k === 1, block)
+}
+
+console.log('\n注解头声明的净节省与实际一致')
+{
+  const h = makeCtx()
+  apply(h, { ...CONFIG, annotate: true })
+  const raw = Array.from({ length: 60 }, (_, i) => `line ${i}   `).join('\n') + '\n'
+  const { decision } = await drive(h, { isError: false, content: [{ type: 'text', text: raw }] })
+  const text = decision?.content?.[0]?.text ?? raw
+  const m = text.match(/token-slim: (\d+)B \((\d+)%\)/)
+  const net = Buffer.byteLength(raw) - Buffer.byteLength(text)
+  check('声称值 === 实际净节省', m !== null && Number(m[1]) === net, { claimed: m?.[1], net })
 }
 
 console.log('\n处理失败时透传原结果')
@@ -152,7 +193,7 @@ console.log('\n处理失败时透传原结果')
   apply(h, CONFIG)
   // A number as text is not a valid text block; nothing is touched, so the
   // plugin calls next() with no arguments and the pipeline keeps the original.
-  const hostile = { kind: 'success', content: [{ type: 'text', text: 12345 }] }
+  const hostile = { isError: false, content: [{ type: 'text', text: 12345 }] }
   const { captured } = await drive(h, hostile)
   check('不抛错', true, true)
   check('原样透传', captured[0] === undefined, captured[0])

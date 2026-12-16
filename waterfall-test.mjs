@@ -23,59 +23,62 @@ function ctx() {
   }
 }
 
-const ok = (content) => ({ kind: 'success', content })
+const ok = (content) => ({ isError: false, content })
 const text = (t) => ({ type: 'text', text: t })
 
 async function run(listener, result) {
-  const captured = []
-  const out = await listener({ name: 't', arguments: {} }, result, (d) => {
-    captured.push(d)
-    return d ?? result
-  })
-  return { out, captured }
+  const inner = { kind: 'accept' }
+  const out = await listener({ name: 't', arguments: {} }, result, () => inner)
+  return { out, captured: out === inner ? [] : [out] }
 }
 
-console.log('=== A. 与下游插件共存：token-slim 修改后，下游拿到的 content 是否合法 ===')
+console.log('=== A. 与下游插件共存：真实 cordis waterfall 组合 ===')
 {
   const h = ctx()
   apply(h, { enabled: true, minBytes: 0, annotate: true })
-  const downstream = []
-  // 模拟 save-token：先跑 token-slim，再跑一个观察者
-  const composed = async (exec, result, next) => {
-    const r1 = await h.handlers['tools/post-execute'](exec, result, (d1) => {
-      // token-slim 的输出交给下游
-      downstream.push(d1)
-      return d1 ?? result
-    })
-    return r1
+  // Real waterfall: each listener receives (exec, result, next); next() runs
+  // the rest of the chain; a listener returns its decision.
+  const waterfall = (listeners, exec, result) => {
+    const dispatch = (i) => {
+      const cb = listeners[i]
+      if (!cb) return Promise.resolve({ kind: 'accept' })
+      return cb(exec, result, () => dispatch(i + 1))
+    }
+    return dispatch(0)
   }
-  const { out } = await run(composed, ok([text('a   \n\n\n\nb')]))
-  check('下游收到内容', Array.isArray(out.content), out)
+  // token-slim is the outer listener here; the inner observer records what it
+  // was given and returns accept. token-slim must return slimmed content.
+  const seenInner = []
+  const observer = async (exec, result, next) => { seenInner.push(result); return next() }
+  // Enough waste for the annotation header to pay for itself.
+  const big = 'a   \n' + '\n'.repeat(200) + 'b   \n' + 'x'.repeat(400) + '   \n'
+  const out = await waterfall([h.handlers['tools/post-execute'], observer], { name: 't', arguments: {} }, ok([text(big)]))
+  check('下游被调用', seenInner.length === 1, seenInner.length)
+  check('返回内容合法', Array.isArray(out.content), out)
   const textBlocks = out.content.filter((b) => b.type === 'text')
   check('文本块结构合法', textBlocks.every((b) => typeof b.text === 'string'), out.content)
+  check('确实被瘦身', out.content[0].text.length < big.length, out.content[0].text.length)
+  // save-token-like outer listener calling next() sees token-slim's decision
+  const outer = async (exec, result, next) => {
+    const d = await next()
+    if (d.kind !== 'accept') return d
+    const c = d.content !== undefined ? d.content : result.content
+    return { kind: 'accept', content: c.map((b) => b.type === 'text' ? { ...b, text: b.text + '<!--outer-->' } : b) }
+  }
+  const out2 = await waterfall([outer, h.handlers['tools/post-execute']], { name: 't', arguments: {} }, ok([text(big)]))
+  check('外层插件看到 token-slim 的 decision', Array.isArray(out2.content) && /<!--outer-->/.test(out2.content[0].text), out2)
 }
 
-console.log('\n=== B. token-slim 在下游时，收到的 content 可能是 value 形式 ===')
+console.log('\n=== B. token-slim 收到 value 形式：不碰 ===')
 {
   const h = ctx()
   apply(h, { enabled: true, minBytes: 0, annotate: false })
-  // 上游插件可能以 value 而非 content 的形式 accept
-  const { out, captured } = await run(h.handlers['tools/post-execute'], {
-    kind: 'success',
-    value: 'plain string with trailing spaces   ',
-  })
-  // value 是字符串，不是 ContentBlock 数组——slimContent 怎么处理？
-  console.log('    captured:', JSON.stringify(captured[0]))
-  const touched = captured[0] !== undefined
-  if (touched) {
-    const c = captured[0].content
-    console.log('    输出 content 类型:', Array.isArray(c) ? '数组' : typeof c)
-    const bad = Array.isArray(c) && c.some((b) => b === undefined || typeof b !== 'object')
-    check('value 形式不被改坏', !bad, captured[0])
-  } else {
-    console.log('    插件跳过了 value 形式（透传）')
-    check('value 形式透传不崩', true, true)
-  }
+  const result = { isError: false, content: [{ type: 'text', text: 'plain string with trailing spaces   ' }] }
+  const inner = { kind: 'accept', value: 'plain string with trailing spaces   ' }
+  const out = await h.handlers['tools/post-execute']({ name: 't', arguments: {} }, result, () => inner)
+  check('value 决策原样返回', out === inner || out?.value === inner.value, out)
+  const out2 = await h.handlers['tools/post-execute']({ name: 't', arguments: {} }, { isError: false, value: 'plain   ' }, () => ({ kind: 'accept' }))
+  check('无 content 的 value 结果透传', out2.kind === 'accept', out2)
 }
 
 console.log('\n=== C. annotate 头与下游压缩插件的相互影响 ===')
@@ -94,11 +97,13 @@ console.log('\n=== D. 同一会话反复调用：注解头会不会累积 ===')
   const h = ctx()
   apply(h, { enabled: true, minBytes: 0, annotate: true })
   // 模拟同一结果被后处理两次（例如缓存重放或插件重载）
-  const raw = 'data   \n\n\n\n'
+  // 输入要有足够浪费，否则注解头成本超过收益，改写会被放弃（out 变成 inner）
+  const raw = 'data   \n' + '\n'.repeat(200) + 'body   \n' + 'x'.repeat(800) + '   \n'
   const r1 = await run(h.handlers['tools/post-execute'], ok([text(raw)]))
-  const first = r1.out.content.find((b) => b.type === 'text')?.text ?? ''
+  const first = r1.out.content?.find((b) => b.type === 'text')?.text ?? raw
   const r2 = await run(h.handlers['tools/post-execute'], ok([text(first)]))
-  const second = r2.out.content.find((b) => b.type === 'text')?.text ?? ''
+  // 已瘦身文本没有可省空间时插件会原样透传（out === inner，没有 content）
+  const second = r2.out.content?.find((b) => b.type === 'text')?.text ?? first
   const heads1 = (first.match(/token-slim:/g) ?? []).length
   const heads2 = (second.match(/token-slim:/g) ?? []).length
   console.log(`    第一次: ${heads1} 个头, 第二次: ${heads2} 个头`)
@@ -130,12 +135,12 @@ console.log('\n=== F. 非法 content 形状不抛错且不改坏 ===')
   const h = ctx()
   apply(h, { enabled: true, minBytes: 0, annotate: false })
   const shapes = [
-    { kind: 'success', content: 'plain string', expect: 'unchanged' },
-    { kind: 'success', content: { type: 'text', text: 'obj not array   ' }, expect: 'unchanged' },
-    { kind: 'success', content: [], expect: 'unchanged' },
-    { kind: 'success', content: [null, undefined, text('ok   ')], expect: 'others kept' },
-    { kind: 'success', content: [{ type: 'text' }], expect: 'unchanged' },
-    { kind: 'success', content: [{ type: 'text', text: null }], expect: 'unchanged' },
+    { isError: false, content: 'plain string', expect: 'unchanged' },
+    { isError: false, content: { type: 'text', text: 'obj not array   ' }, expect: 'unchanged' },
+    { isError: false, content: [], expect: 'unchanged' },
+    { isError: false, content: [null, undefined, text('ok   ')], expect: 'others kept' },
+    { isError: false, content: [{ type: 'text' }], expect: 'unchanged' },
+    { isError: false, content: [{ type: 'text', text: null }], expect: 'unchanged' },
   ]
   for (const s of shapes) {
     const { out, captured } = await run(h.handlers['tools/post-execute'], s)
