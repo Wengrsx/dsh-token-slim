@@ -59,6 +59,19 @@ function looksStructured(text) {
       JSON.parse(t)
       return true
     } catch {
+      // Multi-line JSON Lines: every non-empty line is a complete JSON value.
+      // Such output is meant to be parsed line by line, so a prepended header
+      // would corrupt the first record exactly like it would a JSON document.
+      const lines = t.split('\n').map((line) => line.trim()).filter((line) => line.length > 0)
+      if (lines.length > 1 && lines.every((line) => {
+        if (line[0] !== '{' && line[0] !== '[') return false
+        try {
+          JSON.parse(line)
+          return true
+        } catch {
+          return false
+        }
+      })) return true
       return false
     }
   }

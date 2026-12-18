@@ -172,5 +172,43 @@ console.log('\n=== I. 空数组 content ===')
   check('空数组透传', captured[0] === undefined, captured[0])
 }
 
+console.log('\n=== J. JSONL（每行一个 JSON 对象）不得被注解头打断 ===')
+{
+  // Pure JSONL with trailing whitespace: slimming is fine, but no header line
+  // may be prepended, or the first record stops parsing as JSON.
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0, annotate: true })
+  const line = '{"a":1,"b":"payload-' + 'x'.repeat(40) + '"}' + '   '
+  const raw = Array(30).fill(line).join('\n')
+  const { decision, body } = await slim(h, [{ type: 'text', text: raw }])
+  const t = decision?.content?.[0]?.text ?? body()
+  check('JSONL 首行仍是 JSON，不是注解头', t.split('\n')[0].trimStart().startsWith('{'), t.slice(0, 40))
+  let parsed = 0
+  let broke = false
+  try {
+    for (const l of t.split('\n')) {
+      if (!l.trim()) continue
+      JSON.parse(l)
+      parsed += 1
+    }
+  } catch {
+    broke = true
+  }
+  check('JSONL 逐行仍可解析（30 行）', !broke && parsed === 30, { broke, parsed })
+  check('JSONL 行尾空格确实被清理（有节省）', t.length < raw.length, { before: raw.length, after: t.length })
+}
+
+console.log('\n=== K. 普通 JSON 文档仍按原逻辑保留可解析 ===')
+{
+  const h = ctx()
+  apply(h, { enabled: true, minBytes: 0, annotate: true })
+  const raw = JSON.stringify({ a: 1, b: 'x   '.repeat(30) }, null, 2) + '   \n'
+  const { decision, body } = await slim(h, [{ type: 'text', text: raw }])
+  const t = decision?.content?.[0]?.text ?? body()
+  let ok = true
+  try { JSON.parse(t) } catch { ok = false }
+  check('带行尾空格的 JSON 文档解析不坏', ok, t.slice(0, 60))
+}
+
 console.log(fails === 0 ? '\nALL PASS' : `\n${fails} FAILURE(S)`)
 process.exit(fails === 0 ? 0 : 1)
